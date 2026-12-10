@@ -1,14 +1,14 @@
 # -*- coding: utf-8 -*-
 """
-初始化面试宝典知识库。
+初始化面试宝典知识库：MySQL 写入样例数据，并按 MySQL 现有行重建 Chroma 向量索引。
 
-面试题库（questions 表）不需要走这个脚本：检索时直连该表，
-再导入一次只会造成重复数据。本脚本只负责把 SAMPLE_GUIDE 写入 interview_guide。
+索引以 MySQL 为准，脚本可反复执行：每次都会重建两个 collection，
+避免旧向量（换模型 / 改文本后维度或内容不一致）残留在库里。
 """
-import sys, os
+import sys, os, time
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 
-from backend.rag.knowledge_base import add_documents
+from backend.rag.knowledge_base import add_documents, build_index
 from backend.utils.db import get_db
 
 SAMPLE_GUIDE = [
@@ -24,26 +24,36 @@ SAMPLE_GUIDE = [
 
 
 def init_guide():
-    docs = [g["content"] for g in SAMPLE_GUIDE]
-    ids = [f"guide_{i}" for i in range(len(SAMPLE_GUIDE))]
-    metas = [{"topic": g["topic"]} for g in SAMPLE_GUIDE]
-    add_documents("interview_guide", docs, ids, metas)
-    print(f"interview_guide 已写入: {len(docs)} 条")
-
-
-def report_questions():
+    """表为空时灌入 SAMPLE_GUIDE，然后按表内现有行重建索引。"""
     db = get_db()
     try:
         with db.cursor() as cur:
-            cur.execute("SELECT COUNT(*) AS c FROM questions")
+            cur.execute("SELECT COUNT(*) AS c FROM interview_guide")
             n = cur.fetchone()["c"]
     finally:
         db.close()
-    print(f"面试题库现有 {n} 条（检索时直连 questions 表，无需导入）")
+
+    if n:
+        print(f"interview_guide 已有 {n} 条，跳过写入")
+    else:
+        docs = [g["content"] for g in SAMPLE_GUIDE]
+        # id 列是 int，样例顺序号直接当主键用
+        ids = [str(i + 1) for i in range(len(SAMPLE_GUIDE))]
+        metas = [{"topic": g["topic"]} for g in SAMPLE_GUIDE]
+        add_documents("interview_guide", docs, ids, metas)
+        print(f"interview_guide 已写入: {len(docs)} 条")
+
+    print(f"interview_guide 向量索引已重建: {build_index('interview_guide', rebuild=True)} 条")
+
+
+def init_questions():
+    """题库本来就在 questions 表里，只做向量化。"""
+    print(f"questions 向量索引已重建: {build_index('questions', rebuild=True)} 条")
 
 
 if __name__ == "__main__":
-    print("初始化面试宝典知识库...")
+    t0 = time.perf_counter()
+    print("初始化知识库向量索引...")
     init_guide()
-    report_questions()
-    print("完成！")
+    init_questions()
+    print(f"完成，耗时 {time.perf_counter() - t0:.2f}s")

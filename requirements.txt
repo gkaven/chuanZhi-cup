@@ -1,0 +1,32 @@
+# 章鱼面试助手 · 后端依赖（版本与作者本机 .venv 实测通过的组合一致）
+# 安装：pip install -r requirements.txt
+# 注意：torch 用 CPU 版即可，本项目的 embedding 走 CPU（EMBED_DEVICE=cpu）
+
+fastapi==0.136.1
+uvicorn==0.47.0
+python-multipart==0.0.29
+pydantic==2.13.4
+
+# 数据库 / 缓存
+PyMySQL==1.2.0
+redis==7.4.0
+
+# 鉴权
+python-jose[cryptography]==3.5.0
+passlib==1.7.4
+
+# 大模型与网络
+openai==2.38.0
+requests==2.34.2
+httpx==0.28.1
+python-dotenv==1.2.2
+
+# 检索（向量库 + 中文 embedding）
+chromadb==1.5.9
+sentence-transformers==5.5.1
+numpy==2.2.6
+scikit-learn==1.7.2
+
+# 文件解析
+pdfplumber==0.11.9
+python-docx==1.2.0

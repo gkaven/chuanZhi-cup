@@ -1,11 +1,14 @@
+import logging
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from backend.api.auth import current_user
-from backend.rag.knowledge_base import COLLECTIONS, search
+from backend.rag.knowledge_base import COLLECTIONS, keyword_search, search, search_scored
 from backend.utils.db import get_db
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -16,6 +19,8 @@ class SearchIn(BaseModel):
     query: str
     collection: Optional[str] = "interview_guide"
     n_results: Optional[int] = 3
+    # vector=纯向量（默认，行为与改造前完全一致）；keyword=只走 MySQL LIKE；both=两路各返回一份
+    mode: Optional[str] = "vector"
 
 
 @router.get("/rag/collections")
@@ -40,12 +45,34 @@ def rag_search(data: SearchIn, user_id: int = Depends(current_user)):
         raise HTTPException(status_code=400, detail=f"未知集合: {collection}")
     n = data.n_results if isinstance(data.n_results, int) else 3
     n = max(1, min(n, MAX_N_RESULTS))
-    results = search(collection, query, n)
+    mode = (data.mode or "vector").strip().lower()
+    if mode not in ("vector", "keyword", "both"):
+        raise HTTPException(status_code=400, detail=f"未知 mode: {mode}（可选 vector / keyword / both）")
+
+    keyword = []
+    if mode in ("keyword", "both"):
+        keyword = [{"content": c} for c in keyword_search(collection, query, n)]
+
+    if mode == "keyword":
+        # 只走 MySQL LIKE：hits 必须为空，results 保持「检索结果」语义
+        hits = []
+        results = [k["content"] for k in keyword]
+    else:
+        # vector / both：与改造前完全一致（hits 带分数，向量不可用时 results 走降级检索）
+        hits = []
+        try:
+            hits = search_scored(collection, query, n)
+        except Exception as e:
+            logger.warning("带分数的向量检索失败，降级：collection=%s 原因=%s", collection, e)
+        results = [h["content"] for h in hits] if hits else search(collection, query, n)
+
     return {
         "query": query,
         "collection": collection,
         "count": len(results),
         "results": results,
+        "hits": hits,
+        "keyword": keyword,
     }
 
 
