@@ -96,7 +96,7 @@ data: [DONE]
 | `/report/:id` | `frontend/src/pages/Report.tsx` | 报告详情 |
 | `/admin` | `frontend/src/pages/Admin.tsx` | 题库/用户/统计 |
 | `/profile` | `frontend/src/pages/Profile.tsx` | 个人中心与历史报告 |
-| `/knowledge` | `frontend/src/pages/KnowledgeBase.tsx` | 知识库管理 |
+| `/knowledge` | `frontend/src/pages/KnowledgeBase.tsx` | 知识库浏览与检索（管理员可见增删按钮） |
 | `/interview-sim` | `frontend/src/pages/InterviewSim.tsx` | 模拟面试（5 道固定题，逐题调用 `/api/chat` 打分） |
 
 ---
@@ -168,7 +168,10 @@ MySQL（7 张业务表）+ Redis（会话缓存）
 | POST | `/api/upload/audio` | 上传录音，仅落盘 |
 | GET | `/api/report/{id}` | 报告详情 |
 | GET | `/api/reports` | 报告列表（最多 20 条） |
-| GET/POST/DELETE | `/api/admin/questions` | 题库管理 |
+| GET | `/api/questions` | 题库只读列表（登录用户即可，供知识库页浏览） |
+| POST | `/api/rag/search` | 知识库检索测试，返回关键词命中的文本列表 |
+| GET | `/api/rag/collections` | 可检索的集合列表 |
+| GET/POST/DELETE | `/api/admin/questions` | 题库管理（仅管理员） |
 | GET/PATCH | `/api/admin/users` | 用户列表 / 改角色 |
 | GET | `/api/admin/analytics` | 统计面板 |
 
@@ -363,7 +366,9 @@ XUNFEI_SECRET_KEY=
 
 `Dockerfile` 第 8–12 行装了 `chromadb`、`sentence-transformers`、`langchain`、`langchain-community`、`langgraph`；但对 `backend/` 全文检索，这些库的 **import 命中数为 0**，当前没有任何代码路径使用它们。
 
-知识库召回的真实实现只有 `backend/rag/knowledge_base.py:23-42`：`keyword = f"%{query[:20]}%"`，随后 `SELECT {col} FROM {table} WHERE {col} LIKE %s LIMIT %s` —— 取用户输入的前 20 个字符做前缀模糊匹配，从 MySQL 取回最多 `n_results` 条；`question_agent` 用简历前 200 字、`audio_agent` 用整句问题当检索词，长文本做前缀匹配命中率天然很低。
+知识库召回的真实实现只有 `backend/rag/knowledge_base.py:40-58`：`keyword = f"%{query[:20]}%"`，随后 `SELECT {col} FROM {table} WHERE {col} LIKE %s LIMIT %s` —— 取用户输入的前 20 个字符做前缀模糊匹配，从 MySQL 取回最多 `n_results` 条；`question_agent` 用简历前 200 字、`audio_agent` 用整句问题当检索词，长文本做前缀匹配命中率天然很低。
+
+内容入口有两条：`POST /api/rag/search`（知识库页的「检索测试」）与 `GET /api/questions`（题库浏览），两者都只是把同一个 `search()` / `LIKE` 结果返回给前端，不做任何重排。
 
 **没有 embedding、没有相似度计算、没有索引库读写**；`CHROMA_PATH` 在 backend 内只有定义没有读取，`data/chroma`、`data/chroma2` 是早期探索的遗留文件。
 
