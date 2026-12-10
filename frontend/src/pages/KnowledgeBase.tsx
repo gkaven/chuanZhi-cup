@@ -12,14 +12,19 @@ export default function KnowledgeBase() {
   const [testQuery, setTestQuery] = useState('')
   const [testResult, setTestResult] = useState<string[]>([])
   const [testing, setTesting] = useState(false)
+  const [isAdmin, setIsAdmin] = useState(false)
   const [form] = Form.useForm()
   const nav = useNavigate()
 
   const load = () => {
     setLoading(true)
-    api.get('/admin/questions').then(r => setItems(r.data.items || [])).finally(() => setLoading(false))
+    // 题库只读列表对登录用户开放；增删仍走 /admin/questions（仅管理员）
+    api.get('/questions').then(r => setItems(r.data.items || [])).catch(() => setItems([])).finally(() => setLoading(false))
   }
-  useEffect(() => { load() }, [])
+  useEffect(() => {
+    load()
+    api.get('/auth/me').then(r => setIsAdmin(r.data?.role === 'admin')).catch(() => setIsAdmin(false))
+  }, [])
 
   const add = async (vals: any) => {
     await api.post('/admin/questions', vals)
@@ -40,8 +45,11 @@ export default function KnowledgeBase() {
     try {
       const res = await api.post('/rag/search', { query: testQuery })
       setTestResult(res.data.results || [])
-    } catch { setTestResult(['RAG 检索接口暂未开放']) }
-    finally { setTesting(false) }
+      if (!res.data.count) message.info('知识库中没有匹配内容')
+    } catch (e: any) {
+      setTestResult([])
+      message.error(e?.response?.data?.detail || '检索失败，请稍后重试')
+    } finally { setTesting(false) }
   }
 
   const filtered = items.filter(i => i.question_text?.includes(searchVal))
@@ -53,15 +61,16 @@ export default function KnowledgeBase() {
           <Button icon={<ArrowLeftOutlined />} type="text" style={{ color: 'var(--text-dim)' }} onClick={() => nav('/')} />
           <span style={{ fontSize: 20, fontWeight: 700, color: 'var(--text)' }}>知识库管理</span>
           <div style={{ flex: 1 }} />
-          <Button icon={<PlusOutlined />} type="primary" onClick={() => setModalOpen(true)}>添加题目</Button>
+          {isAdmin && <Button icon={<PlusOutlined />} type="primary" onClick={() => setModalOpen(true)}>添加题目</Button>}
         </div>
 
         {/* RAG 检索测试 */}
         <div style={{ padding: 20, background: 'var(--bg-card)', border: '1px solid var(--border)', borderRadius: 'var(--radius)', marginBottom: 20 }}>
-          <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--text)', marginBottom: 12 }}>RAG 检索测试</div>
+          <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--text)', marginBottom: 2 }}>知识库检索测试</div>
+          <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 12 }}>当前检索方式：MySQL 关键词匹配（LIKE），未接入向量检索</div>
           <div style={{ display: 'flex', gap: 8 }}>
             <Input value={testQuery} onChange={e => setTestQuery(e.target.value)}
-              placeholder="输入问题，测试向量检索效果..." onPressEnter={testRag}
+              placeholder="输入问题，测试知识库检索效果..." onPressEnter={testRag}
               style={{ background: 'rgba(255,255,255,0.05)', border: '1px solid var(--border)', color: 'var(--text)' }} />
             <Button icon={<SearchOutlined />} onClick={testRag} loading={testing} type="primary">检索</Button>
           </div>
@@ -98,7 +107,7 @@ export default function KnowledgeBase() {
                       <Tag style={{ fontSize: 11, background: 'transparent', border: '1px solid var(--border)', color: 'var(--text-muted)' }}>{item.source}</Tag>
                     </div>
                   </div>
-                  <Button icon={<DeleteOutlined />} size="small" danger type="text" onClick={() => del(item.id)} />
+                  {isAdmin && <Button icon={<DeleteOutlined />} size="small" danger type="text" onClick={() => del(item.id)} />}
                 </div>
               ))}
             </div>
