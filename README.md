@@ -219,7 +219,7 @@ chuanzhibei/
 ├── data/                       运行时目录（.gitignore 已忽略，不入库）
 │   ├── uploads/resumes/        上传的简历
 │   ├── uploads/audio/          上传的录音
-│   ├── chroma/、chroma2/       早期探索留下的空库文件，当前代码不读写
+│   ├── chroma/、chroma2/       Chroma 持久化目录（chroma2 为本机 .env 实际使用；chroma 是早期 512 维的遗留）
 │   ├── interview_guide/        空目录
 │   └── questions/              空目录
 ├── Dockerfile                  后端镜像（依赖清单实际写在这里）
@@ -234,11 +234,11 @@ chuanzhibei/
 
 ## 6. 快速开始
 
-### 6.0 先说三件必须你自己补的事
+### 6.0 先说一件必须你自己补的事
 
-1. **仓库里没有任何建表脚本**：全文检索 `CREATE TABLE` 命中 0 条，没有 `.sql` 文件，没有迁移工具，没有初始化 SQL。你只能照着 4.3 节的字段清单自己建 7 张表，否则第一次注册就会因为 `users` 不存在而报 SQL 错误。
-2. **仓库里没有 `.env.example`**：只有一份被 `.gitignore` 忽略的本地 `.env`。换台机器 clone 下来，变量名只能从第 7 节表格里抄。
-3. **仓库里没有 `requirements.txt`**：Python 依赖清单硬编码在 `Dockerfile` 第 8–12 行。
+**仓库里没有任何建表脚本**：全文检索 `CREATE TABLE` 命中 0 条，没有 `.sql` 文件，没有迁移工具，没有初始化 SQL。你只能照着 4.3 节的字段清单自己建 7 张表，否则第一次注册就会因为 `users` 不存在而报 SQL 错误。
+
+依赖清单（`requirements.txt`）与配置模板（`.env.example`）已经在仓库里，不用再抄。
 
 ### 6.1 准备依赖服务
 
@@ -268,12 +268,12 @@ Redis 7 默认 `127.0.0.1:6379` 起一个即可。
 ### 6.2 后端
 
 ```bash
-# 1) 装依赖（照抄 Dockerfile 里的清单，去掉镜像里装了但代码没 import 的部分也可以跑）
-pip install fastapi uvicorn pdfplumber python-docx PyMySQL redis \
-            python-jose[cryptography] passlib openai python-multipart \
-            httpx scikit-learn python-dotenv requests
+# 1) 装依赖（版本与作者本机实测通过的组合一致，含 chromadb + sentence-transformers）
+pip install -r requirements.txt
 
-# 2) 在仓库根目录创建 .env（变量清单见第 7 节；本仓库不提供示例文件）
+# 2) 在仓库根目录把示例变量文件复制成 .env 再填值
+copy .env.example .env        # Windows
+cp .env.example .env          # macOS / Linux
 
 # 3) 从仓库根目录启动，不要 cd 进 backend
 uvicorn backend.main:app --host 0.0.0.0 --port 8001 --reload
@@ -289,7 +289,15 @@ uvicorn backend.main:app --host 0.0.0.0 --port 8001 --reload
 python -m backend.rag.init_kb
 ```
 
-它会往 `interview_guide` 表写入 8 条内置话术，并单独打印 `questions` 表的真实条数（该表不需要导入，检索时直连）。
+它会往 `interview_guide` 表写入 8 条内置话术，并单独打印 `questions` 表的真实条数（该表不需要导入，检索时直连），最后为两个集合建 Chroma 向量索引（首次会加载 BGE 模型，约 25 秒）。
+
+跑完可以用离线评测复核检索质量：
+
+```bash
+python -m backend.rag.eval_rag
+```
+
+5 组固定查询（含一条无关查询用于验证拒答），实测结果 5/5 通过，单次检索 13–22ms、平均约 16ms。
 
 > **实测提醒（2026-12）**：`interview_guide` 为空时，知识库页的检索测试对任何查询都返回 0 条——不是接口坏了，是表里没数据。跑过本脚本后「自我介绍」能命中 1 条；但「怎么回答自我介绍」仍返回 0，因为检索是 `LIKE %关键词%` 精确子串匹配，不做分词和语义召回（见 8.2）。
 
@@ -306,10 +314,22 @@ npm run dev        # http://localhost:5173
 ### 6.5 Docker 方式
 
 ```bash
+# 0) 先准备两样 compose 不会替你做的事：
+#    a. 复制 .env 并填好 LLM_API_KEY / XUNFEI_*（没有它后端模块顶层就会崩）
+#    b. 把 BGE 模型放到 models/bge-small-zh-v1.5/
+powershell -ExecutionPolicy Bypass -File scripts\prepare_model.ps1
+
 docker compose up --build
 ```
 
-能省掉装依赖，但**省不掉建表**（MySQL 容器只建空库 `interview_assistant`），而且 `docker-compose.yml` 里 `env_file: .env` 是硬要求——没有 `.env` 文件容器直接起不来。另外 MySQL root 密码在 compose 里是明文 `123456`，仅供参考，别照搬。
+镜像里刻意做了两件事（见 `Dockerfile` 注释）：
+
+- **不 COPY `.env`**：密钥只通过 compose 的 `env_file` 注入，不落进镜像层。
+- **把 embedding 模型烤进镜像 + 置 `HF_HUB_OFFLINE=1`**：否则容器第一次检索会联网拉 95MB 模型；无网或连不上 HuggingFace 的机器上会先卡住、再报错、最后静默降级成 MySQL LIKE，表现出来像「检索不准」。模型目录约 110MB，已在 `.gitignore` 里，用上面的脚本从本机 HuggingFace 缓存复制。
+
+compose 里四个服务都配了 healthcheck，`backend` 等 mysql/redis 变 `service_healthy` 才启动，`frontend` 等 backend 健康才启动——`depends_on` 只保证容器被启动，不保证服务可用，这一层要显式声明。
+
+仍然**省不掉建表**（MySQL 容器只建空库 `interview_assistant`，见 8.1）。另外 MySQL root 密码在 compose 里是明文 `123456`，仅供参考，别照搬。
 
 ---
 
@@ -333,10 +353,13 @@ docker compose up --build
 | `LLM_MODEL` | 否 | `claude-opus-4-7` | 模型名 |
 | `XUNFEI_APP_ID` | 录音功能必填 | 无 | 讯飞开放平台 AppID |
 | `XUNFEI_SECRET_KEY` | 录音功能必填 | 无 | 讯飞 SecretKey |
-| `CHROMA_PATH` | 否 | `./data/chroma` | 仅在 `config.py:22` 定义，backend 内没有任何读取方 |
+| `CHROMA_PATH` | 否 | `./data/chroma` | Chroma 持久化目录；相对路径按仓库根解析（`config.py:24-26`），本机 `.env` 实测用的是 `./data/chroma2` |
+| `EMBED_MODEL` | 否 | `BAAI/bge-small-zh-v1.5` | 中文 embedding 模型；容器里指到 `/app/models/bge-small-zh-v1.5` |
+| `EMBED_DEVICE` | 否 | `cpu` | 向量编码设备 |
+| `RAG_MIN_SCORE` | 否 | `0.5` | 相似度阈值，低于此分视为未命中并回落 LIKE |
 
 ```dotenv
-# .env 示例（本仓库不提供该文件，请自行创建；注意 .gitignore 已忽略 .env）
+# 变量示例，与仓库根的 .env.example 一致（复制成 .env 再填值；.gitignore 已忽略 .env）
 DB_HOST=127.0.0.1
 DB_PORT=3306
 DB_USER=root
@@ -357,26 +380,30 @@ XUNFEI_SECRET_KEY=
 
 ### 8.1 运行前提
 
-- 无 DDL、无 `.sql`、无迁移脚本 → 7 张表全靠手建；
-- 无 `.env.example`，且 `.env` 被忽略 → 新环境无配置模板；
-- 无 `requirements.txt` → 依赖只能从 `Dockerfile` 里抄；
-- `data/` 被 `.gitignore` 忽略，`data/questions`、`data/interview_guide` 在本地是空目录。
+- 无 DDL、无 `.sql`、无迁移脚本 → 7 张表全靠手建（这条仍然成立，是最硬的门槛）；
+- `data/` 被 `.gitignore` 忽略，`data/questions`、`data/interview_guide` 在本地是空目录；
+- `.env.example` 与 `requirements.txt` 已补齐（此前缺失）。
 
 结论：这是一个**需要作者本机环境才能直接运行**的工程，不是克隆即可用的模板。
 
 ### 8.2 检索能力的真实边界
 
-`Dockerfile` 第 8–12 行装了 `chromadb`、`sentence-transformers`、`langchain`、`langchain-community`、`langgraph`；但对 `backend/` 全文检索，这些库的 **import 命中数为 0**，当前没有任何代码路径使用它们。
+主路径是 **Chroma 持久化集合 + BGE 中文 embedding**，不再是 MySQL 关键词匹配：
 
-知识库召回的真实实现只有 `backend/rag/knowledge_base.py:40-58`：`keyword = f"%{query[:20]}%"`，随后 `SELECT {col} FROM {table} WHERE {col} LIKE %s LIMIT %s` —— 取用户输入的前 20 个字符做前缀模糊匹配，从 MySQL 取回最多 `n_results` 条；`question_agent` 用简历前 200 字、`audio_agent` 用整句问题当检索词，长文本做前缀匹配命中率天然很低。
+- 建索引：`backend/rag/knowledge_base.py:80` `build_index()` 从 MySQL 现有行取文本 upsert 进 Chroma，id 前缀 `g_` / `q_`；
+- 编码：`knowledge_base.py:59` `encode()` 用 `sentence-transformers` 加载 `BAAI/bge-small-zh-v1.5`，`:66` `normalize_embeddings=True`；
+- 打分：`knowledge_base.py:110` `search_scored()`，`score = 1 - cosine 距离`，`:129` 低于 `RAG_MIN_SCORE`（默认 0.5）的丢弃；
+- 降级：向量库异常、或全部命中都低于阈值时，`:162` 记一条 warning 后回落 `_like_search()`（`:132`，仍是原来的 `LIKE %前20字%`）。
 
-内容入口有两条：`POST /api/rag/search`（知识库页的「检索测试」）与 `GET /api/questions`（题库浏览），两者都只是把同一个 `search()` / `LIKE` 结果返回给前端，不做任何重排。
+`POST /api/rag/search` 的 `mode` 参数（`backend/api/rag.py:23`、`:48-64`）可以并排对比两路：`vector`（默认）、`keyword`（只走 LIKE）、`both`（同时返回带分数的 `hits` 与 `keyword`）。知识库页的「关键词 vs 向量对比」开关就是打 `both`。
 
-**没有 embedding、没有相似度计算、没有索引库读写**；`CHROMA_PATH` 在 backend 内只有定义没有读取，`data/chroma`、`data/chroma2` 是早期探索的遗留文件。
+实测（`python -m backend.rag.eval_rag`，5 组固定查询）：通过 5/5，单次检索 13–22ms、平均约 16ms。最关键的对照是「怎么回答自我介绍」——旧 LIKE 返回 0 条，向量检索 top1 命中且 score=0.6369。
+
+真实边界要说清楚：语料只有 17 条（`interview_guide` 8 条 + `questions` 9 条），所有召回结论都只在这个规模上成立；`questions` 集合没有 topic 元数据；`RAG_MIN_SCORE=0.5` 是在这 17 条上标定出来的（正例 0.61–0.72、无关查询 0.33–0.42），语料换量级后必须重新标定。
 
 ### 8.3 待完善
 
-- 建表脚本与配置模板未纳入版本管理；
-- 知识库召回依赖关键词匹配，尚未引入语义检索；
+- 建表脚本与迁移仍未纳入版本管理（配置模板 `requirements.txt` / `.env.example` 已补）；
+- 知识库语料仅 17 条，扩容后需要重跑 `eval_rag` 重新标定 `RAG_MIN_SCORE`；
 - SSE 链路中仍有同步阻塞调用，长任务会占住工作线程；
 - 缺少单元测试、CI 与结构化日志。

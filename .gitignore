@@ -21,6 +21,10 @@ dist/
 # --- 运行时数据（上传文件 / 向量库）---
 data/
 
+# --- 本地 embedding 模型（由 scripts/prepare_model.ps1 生成，约 110MB，烤进镜像用）---
+models/
+.hf/
+
 # --- OS ---
 .DS_Store
 Thumbs.db
