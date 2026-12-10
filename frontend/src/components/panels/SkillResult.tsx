@@ -267,9 +267,7 @@ export function SkillResult({ kind, outcome }: { kind: SkillKind; outcome: Skill
           接口返回成功，但既没有正文也没有报告。常见原因是意图路由没有落到这个技能上（后端 detect_intent 判定成了 chat），或模型调用失败但异常被吞掉；可以点开下面「请求流水」看后端实际回了什么。
         </div>
       )}
-      {!report && (kind === 'letter' || kind === 'career') && outcome.text && (
-        <div className="result-text" style={{ whiteSpace: 'pre-wrap' }}>{outcome.text}</div>
-      )}
+
       <Steps steps={outcome.steps} />
     </>
   )

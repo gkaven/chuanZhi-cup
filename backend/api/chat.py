@@ -99,10 +99,23 @@ def chat(data: ChatIn, user_id: int = Depends(current_user)):
     history.append({"role": "user", "content": data.message})
 
     def stream():
+        atts = data.attachments or []
+        detect_error = ""
         try:
-            result = detect_intent(data.message, data.attachments or [])
-        except Exception:
-            result = {"intent": "chat", "confidence": 0.5}
+            result = detect_intent(data.message, atts)
+        except Exception as e:
+            detect_error = f"{e.__class__.__name__}: {e}"[:180]
+            result = None
+        if result is None:
+            # 意图识别依赖大模型：失败时不能静默把请求当闲聊转发，否则前端会拿到别的 agent 的结果或空正文
+            yield f"data: {json.dumps({'type': 'routing', 'agent': 'unavailable', 'degraded': True, 'message': '意图识别不可用：大模型调用失败，本次不做技能分发'}, ensure_ascii=False)}\n\n"
+            reply = f"意图识别不可用：大模型调用失败（{detect_error}）。请检查 LLM_API_KEY / LLM_BASE_URL / LLM_MODEL 配置后重试。"
+            yield f"data: {json.dumps({'type': 'error', 'degraded': True, 'message': reply}, ensure_ascii=False)}\n\n"
+            history.append({"role": "assistant", "content": reply})
+            r.setex(history_key, 86400 * 7, json.dumps(history[-20:], ensure_ascii=False))
+            _save_session_to_db(user_id, session_id, history)
+            yield "data: [DONE]\n\n"
+            return
         intent = result.get("intent", "chat")
         confidence = result.get("confidence", 0)
 
@@ -159,8 +172,12 @@ def chat(data: ChatIn, user_id: int = Depends(current_user)):
                 yield f"data: {json.dumps({'type': 'progress', 'step': 'gen', 'agent': 'question_gen', 'message': '大模型生成个性化面试题...'}, ensure_ascii=False)}\n\n"
                 text = parse_resume(attachment["file_path"])
                 result = question_agent.run(text)
-                reply = f"已为您生成{len(result.get('questions', []))}道面试题"
-                yield f"data: {json.dumps({'type': 'result', 'report': result, 'message': reply}, ensure_ascii=False)}\n\n"
+                if "error" in result and not result.get("questions"):
+                    yield f"data: {json.dumps({'type': 'error', 'message': result['error']}, ensure_ascii=False)}\n\n"
+                    reply = result["error"]
+                else:
+                    reply = f"已为您生成{len(result.get('questions', []))}道面试题"
+                    yield f"data: {json.dumps({'type': 'result', 'report': result, 'message': reply}, ensure_ascii=False)}\n\n"
             else:
                 reply = "请上传您的简历文件以生成个性化面试题"
                 yield f"data: {json.dumps({'type': 'result', 'message': reply}, ensure_ascii=False)}\n\n"
@@ -170,8 +187,9 @@ def chat(data: ChatIn, user_id: int = Depends(current_user)):
             yield f"data: {json.dumps({'type': 'progress', 'step': 'dispatch', 'agent': 'cover_letter', 'message': '调度求职信生成 Agent...'}, ensure_ascii=False)}\n\n"
             yield f"data: {json.dumps({'type': 'progress', 'step': 'match', 'agent': 'cover_letter', 'message': '分析简历与岗位匹配点...'}, ensure_ascii=False)}\n\n"
             yield f"data: {json.dumps({'type': 'progress', 'step': 'write', 'agent': 'cover_letter', 'message': '大模型生成个性化求职信...'}, ensure_ascii=False)}\n\n"
-            position = next((a.get("position", "") for a in (data.attachments or [])), "") or "目标岗位"
-            company = next((a.get("company", "") for a in (data.attachments or [])), "") or "目标公司"
+            meta = next((a for a in atts if a.get("type") == "meta"), {})
+            position = str(meta.get("position", "") or "") or "目标岗位"
+            company = str(meta.get("company", "") or "") or "目标公司"
             attachment = next((a for a in (data.attachments or []) if a.get("type") in ("resume",)), None)
             resume_text = ""
             if attachment:
@@ -184,7 +202,14 @@ def chat(data: ChatIn, user_id: int = Depends(current_user)):
             from backend.agents.extra_agents import salary_negotiation
             yield f"data: {json.dumps({'type': 'progress', 'step': 'dispatch', 'agent': 'salary_negotiation', 'message': '调度薪资谈判 Agent...'}, ensure_ascii=False)}\n\n"
             yield f"data: {json.dumps({'type': 'progress', 'step': 'market', 'agent': 'salary_negotiation', 'message': '检索市场薪资数据...'}, ensure_ascii=False)}\n\n"
-            result = salary_negotiation(position=data.message, city="", years=0, current_salary="")
+            meta = next((a for a in atts if a.get("type") == "meta"), {})
+            city = str(meta.get("city", "") or "")
+            position = str(meta.get("position", "") or "") or data.message
+            try:
+                years = int(str(meta.get("years", "") or 0))
+            except Exception:
+                years = 0
+            result = salary_negotiation(position=position, city=city, years=years, current_salary="")
             reply = json.dumps(result, ensure_ascii=False)
             yield f"data: {json.dumps({'type': 'result', 'report': result, 'message': '薪资参考已生成'}, ensure_ascii=False)}\n\n"
 

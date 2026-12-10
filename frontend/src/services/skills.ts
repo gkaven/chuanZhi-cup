@@ -73,6 +73,7 @@ export async function chatStream(body: Record<string, any>, onEvent: (e: ChatEve
     const decoder = new TextDecoder()
     let text = ''
     let report: any = null
+    let errorMsg = ''
     for (;;) {
       const { done, value } = await reader.read()
       if (done) break
@@ -86,10 +87,12 @@ export async function chatStream(body: Record<string, any>, onEvent: (e: ChatEve
         if (obj.type === 'result') {
           text = obj.message || text
           report = obj.report ?? null
+        } else if (obj.type === 'error') {
+          errorMsg = obj.message || '后端返回 error 事件'
         }
       }
     }
-    return { text, report, sessionId }
+    return { text, report, sessionId, error: errorMsg }
   } finally {
     window.clearTimeout(timer)
   }
@@ -162,12 +165,22 @@ export async function runSkill(kind: SkillKind, payload: SkillPayload, onStep: (
       attachments.push({ type: asAudio ? 'audio' : 'resume', file_path: up.file_path, ...(up.resume_id ? { resume_id: up.resume_id } : {}) })
       push('上传完成：' + file.name)
     }
+    const meta: Record<string, string> = { type: 'meta' }
+    for (const k of ['position', 'company', 'city', 'years', 'background', 'difficulty', 'count']) {
+      const v = (payload.fields[k] || '').trim()
+      if (v) meta[k] = v
+    }
+    if (Object.keys(meta).length > 1) attachments.push(meta)
     const req = buildRequest(kind, payload, attachments)
     push('请求 POST /api/chat（SSE）：' + req.message)
-    const { text, report } = await chatStream(req, e => {
+    const { text, report, error } = await chatStream(req, e => {
       if (e.type === 'routing' && e.agent) push('路由到 ' + e.agent)
       else if (e.type === 'progress' && e.message) push(e.message)
     })
+    if (error) {
+      push('后端回了 error 事件')
+      return { ok: false, steps, uploads, text: '', report: null, elapsed: Date.now() - started, error: { detail: error, hint: '这是后端在 SSE 里显式回了 error 事件（例如意图识别不可用或 agent 执行失败），不是网络问题。' } }
+    }
     push('收到结果')
     return { ok: true, steps, uploads, text, report, elapsed: Date.now() - started }
   } catch (err) {
